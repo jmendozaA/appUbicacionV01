@@ -1,14 +1,9 @@
 """
 📍 Ubicador de Aulas — CPVU Cochabamba
 ---------------------------------------
-Aplicación Streamlit pensada para usarse desde el celular y PC.
-
-Lee la base de datos desde BD_AulasCPVU_CBBA.xlsx, permite seleccionar un aula
-desde un menú inicial y muestra su información junto con accesos directos a
-Google Maps:
-  - "Ver en Maps"  -> muestra dónde está el bloque/campus.
-  - "Cómo llegar"  -> abre la navegación con la ubicación actual del
-                      dispositivo como punto de partida.
+Aplicación Streamlit con validación previa de correo electrónico contra
+`correosCPVU.xlsx` y consulta de ubicación de aulas desde
+`BD_AulasCPVU_CBBA.xlsx`.
 
 Ejecutar en local:
     streamlit run app.py
@@ -19,7 +14,6 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 # ----------------------------------------------------------------------
 # Configuración de la página (layout centrado = ideal para celular)
@@ -63,8 +57,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-RUTA_EXCEL = Path(__file__).parent / "BD_AulasCPVU_CBBA.xlsx"
-HOJA_EXCEL = "Sheet1"
+BASE_DIR = Path(__file__).parent
+RUTA_EXCEL_CORREOS = BASE_DIR / "correosCPVU.xlsx"
+HOJA_EXCEL_CORREOS = "Hoja1"
+
+RUTA_EXCEL_AULAS = BASE_DIR / "BD_AulasCPVU_CBBA.xlsx"
+HOJA_EXCEL_AULAS = "Sheet1"
 
 MODOS_VIAJE = {
     "🚶 A pie": "walking",
@@ -77,6 +75,31 @@ MODOS_VIAJE = {
 # ----------------------------------------------------------------------
 # Utilidades y carga de datos
 # ----------------------------------------------------------------------
+def normalizar_correo(correo: str) -> str:
+    """Elimina espacios y convierte a minúsculas para comparar sin errores."""
+    return str(correo).strip().lower()
+
+
+@st.cache_data
+def cargar_correos_autorizados(ruta: Path, mtime: float) -> set[str]:
+    """Lee la lista de correos habilitados desde correosCPVU.xlsx."""
+    df = pd.read_excel(ruta, sheet_name=HOJA_EXCEL_CORREOS, engine="openpyxl")
+    df.columns = [str(c).strip() for c in df.columns]
+
+    col_correo = next(
+        (c for c in df.columns if "correo" in c.lower() or "mail" in c.lower()),
+        df.columns[0],
+    )
+
+    correos = (
+        df[col_correo]
+        .dropna()
+        .astype(str)
+        .map(normalizar_correo)
+    )
+    return {c for c in correos if c and "@" in c}
+
+
 def normalizar_coordenada(valor) -> float:
     """Convierte coordenadas almacenadas sin punto decimal en Excel
     (ej. -17372424052934500 -> -17.3724240529345) a grados decimales estándar.
@@ -105,7 +128,7 @@ def clave_orden_natural(texto: str) -> list:
 @st.cache_data
 def cargar_aulas(ruta: Path, mtime: float) -> pd.DataFrame:
     """Lee las aulas desde BD_AulasCPVU_CBBA.xlsx y normaliza sus coordenadas."""
-    df = pd.read_excel(ruta, sheet_name=HOJA_EXCEL, engine="openpyxl")
+    df = pd.read_excel(ruta, sheet_name=HOJA_EXCEL_AULAS, engine="openpyxl")
     df.columns = [str(c).strip() for c in df.columns]
 
     for col in ("AULA", "Sede", "Campus", "Bloque"):
@@ -137,85 +160,143 @@ def url_como_llegar(lat: float, lon: float, modo: str) -> str:
 
 
 # ----------------------------------------------------------------------
-# Encabezado y menú inicial de selección
+# Pantalla 1: Validación de acceso por correo electrónico
 # ----------------------------------------------------------------------
-st.title("🏫 Ubicación de Aulas")
-st.caption("Selecciona tu aula para ver el campus, bloque y abrir la ruta en Google Maps.")
+def pantalla_acceso() -> None:
+    st.title("🏫 Ubicación de Aulas · CPVU")
+    st.caption("Ingresa tu correo electrónico registrado para consultar tu aula.")
 
-if not RUTA_EXCEL.exists():
-    st.error(f"No se encontró el archivo de datos: `{RUTA_EXCEL.name}`.")
-    st.stop()
+    if not RUTA_EXCEL_CORREOS.exists():
+        st.error(f"No se encontró la base de datos de correos: `{RUTA_EXCEL_CORREOS.name}`.")
+        st.stop()
 
-df_aulas = cargar_aulas(RUTA_EXCEL, RUTA_EXCEL.stat().st_mtime)
-lista_aulas = df_aulas["AULA"].tolist()
-
-aula_elegida = st.selectbox(
-    "Menú de aulas",
-    options=lista_aulas,
-    index=None,
-    placeholder="🔎 Selecciona o escribe un aula (ej. EA-701, M-10, S-301)…",
-)
-
-# ----------------------------------------------------------------------
-# Visualización de información del aula elegida
-# ----------------------------------------------------------------------
-if aula_elegida is None:
-    st.info(
-        f"Despliega el menú superior o escribe el código de tu aula "
-        f"(**{len(lista_aulas)}** aulas disponibles en Cochabamba)."
+    correos_validos = cargar_correos_autorizados(
+        RUTA_EXCEL_CORREOS, RUTA_EXCEL_CORREOS.stat().st_mtime
     )
-else:
-    fila = df_aulas[df_aulas["AULA"] == aula_elegida].iloc[0]
-    lat = float(fila["lat"])
-    lon = float(fila["lon"])
 
     with st.container(border=True):
-        st.markdown(f"### Aula {fila['AULA']}")
-        st.caption(f"📍 Sede {fila['Sede']}")
-
-        col_info1, col_info2 = st.columns(2)
-        with col_info1:
-            st.markdown(f"**🏛️ Campus:**  \n{fila['Campus']}")
-        with col_info2:
-            st.markdown(f"**🏢 Bloque:**  \nBloque {fila['Bloque']}")
-
-        st.divider()
-
-        modo_etiqueta = st.selectbox(
-            "Cómo me voy a mover",
-            list(MODOS_VIAJE.keys()),
-        )
-        modo = MODOS_VIAJE[modo_etiqueta]
-
-        col_btn1, col_btn2 = st.columns(2)
-        with col_btn1:
-            st.link_button(
-                "📍 Ver en Maps",
-                url_ver_ubicacion(lat, lon),
-                use_container_width=True,
+        st.markdown("### 🔐 Verificación de ingreso")
+        with st.form("form_validacion_correo", clear_on_submit=False):
+            correo_ingresado = st.text_input(
+                "Correo electrónico",
+                placeholder="ejemplo@gmail.com",
+                autocomplete="email",
             )
-        with col_btn2:
-            st.link_button(
-                "🧭 Cómo llegar",
-                url_como_llegar(lat, lon, modo),
-                use_container_width=True,
+            enviado = st.form_submit_button(
+                "Ingresar",
                 type="primary",
+                use_container_width=True,
             )
 
-        # Vista previa del mapa del aula seleccionada
-        if st.toggle("🗺️ Mostrar vista previa del mapa", value=True):
-            src = f"https://maps.google.com/maps?q={lat},{lon}&z=17&output=embed"
-            if hasattr(st, "iframe"):
-                st.iframe(src, height=310)
+        if enviado:
+            correo_limpio = normalizar_correo(correo_ingresado)
+            if not correo_limpio:
+                st.warning("Por favor, escribe tu correo electrónico.")
+            elif correo_limpio in correos_validos:
+                st.session_state["correo_autenticado"] = correo_limpio
+                st.rerun()
             else:
-                components.iframe(src, height=310, scrolling=False)
+                st.error(
+                    "El correo ingresado no figura en la lista habilitada del CPVU. "
+                    "Verifica que esté escrito correctamente."
+                )
 
-with st.expander("🗺️ Ver mapa general de todos los bloques"):
-    puntos_unicos = df_aulas[["lat", "lon"]].drop_duplicates()
-    st.map(puntos_unicos, zoom=12)
 
-st.divider()
-st.caption(
-    "💡 En el celular, los botones abren la app de Google Maps. "
-    "«Cómo llegar» usa tu ubicación actual como punto de partida."
-)
+# ----------------------------------------------------------------------
+# Pantalla 2: Consulta de aulas (solo usuarios validados)
+# ----------------------------------------------------------------------
+def pantalla_consulta_aulas() -> None:
+    col_titulo, col_salir = st.columns([4, 1])
+    with col_titulo:
+        st.title("🏫 Ubicación de Aulas")
+    with col_salir:
+        st.write("")
+        if st.button("Salir", use_container_width=True):
+            st.session_state.pop("correo_autenticado", None)
+            st.rerun()
+
+    st.caption(
+        f"👤 Acceso verificado: **{st.session_state['correo_autenticado']}**  ·  "
+        "Selecciona tu aula para ver el campus, bloque y ruta."
+    )
+
+    if not RUTA_EXCEL_AULAS.exists():
+        st.error(f"No se encontró el archivo de datos: `{RUTA_EXCEL_AULAS.name}`.")
+        st.stop()
+
+    df_aulas = cargar_aulas(RUTA_EXCEL_AULAS, RUTA_EXCEL_AULAS.stat().st_mtime)
+    lista_aulas = df_aulas["AULA"].tolist()
+
+    aula_elegida = st.selectbox(
+        "Menú de aulas",
+        options=lista_aulas,
+        index=None,
+        placeholder="🔎 Selecciona o escribe un aula (ej. EA-701, M-10, S-301)…",
+    )
+
+    if aula_elegida is None:
+        st.info(
+            f"Despliega el menú superior o escribe el código de tu aula "
+            f"(**{len(lista_aulas)}** aulas disponibles en Cochabamba)."
+        )
+    else:
+        fila = df_aulas[df_aulas["AULA"] == aula_elegida].iloc[0]
+        lat = float(fila["lat"])
+        lon = float(fila["lon"])
+
+        with st.container(border=True):
+            st.markdown(f"### Aula {fila['AULA']}")
+            st.caption(f"📍 Sede {fila['Sede']}")
+
+            col_info1, col_info2 = st.columns(2)
+            with col_info1:
+                st.markdown(f"**🏛️ Campus:**  \n{fila['Campus']}")
+            with col_info2:
+                st.markdown(f"**🏢 Bloque:**  \nBloque {fila['Bloque']}")
+
+            st.divider()
+
+            modo_etiqueta = st.selectbox(
+                "Cómo me voy a mover",
+                list(MODOS_VIAJE.keys()),
+            )
+            modo = MODOS_VIAJE[modo_etiqueta]
+
+            col_btn1, col_btn2 = st.columns(2)
+            with col_btn1:
+                st.link_button(
+                    "📍 Ver en Maps",
+                    url_ver_ubicacion(lat, lon),
+                    use_container_width=True,
+                )
+            with col_btn2:
+                st.link_button(
+                    "🧭 Cómo llegar",
+                    url_como_llegar(lat, lon, modo),
+                    use_container_width=True,
+                    type="primary",
+                )
+
+            # Vista previa ligera compatible con navegadores móviles
+            if st.toggle("🗺️ Mostrar vista previa del mapa", value=False):
+                df_punto = pd.DataFrame({"lat": [lat], "lon": [lon]})
+                st.map(df_punto, zoom=16)
+
+    with st.expander("🗺️ Ver mapa general de todos los bloques"):
+        puntos_unicos = df_aulas[["lat", "lon"]].drop_duplicates()
+        st.map(puntos_unicos, zoom=12)
+
+    st.divider()
+    st.caption(
+        "💡 En el celular, los botones abren la app de Google Maps. "
+        "«Cómo llegar» usa tu ubicación actual como punto de partida."
+    )
+
+
+# ----------------------------------------------------------------------
+# Controlador de flujo entre pantallas
+# ----------------------------------------------------------------------
+if "correo_autenticado" not in st.session_state:
+    pantalla_acceso()
+else:
+    pantalla_consulta_aulas()
