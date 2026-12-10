@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ubicacion-aulas-cpvu
+    name: univalle-cpvu-2027
     runtime: python
     plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
